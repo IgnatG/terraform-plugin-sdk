@@ -1,0 +1,36 @@
+# Temporary: checks that ArkWarden Cloud can still act as its GitHub App. Deleted after the run.
+name: app key check
+on:
+  push:
+    branches: [test/app-key-check]
+permissions:
+  id-token: write
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - shell: bash
+        env:
+          API: https://api.github.com/repos/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          oidc=$(curl -sSf -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=arkwarden-api" | jq -r .value)
+          echo "::add-mask::$oidc"
+          ask() { curl -sS -o "$1" -w '%{http_code}' -X POST https://arkwarden.io/api/github/installation-token -H "Authorization: Bearer $oidc" -H 'content-type: application/json' -d "$2"; }
+          code=$(ask write.json '{"permissions":{"contents":"write"}}')
+          t=$(jq -r '.token // empty' write.json); [ -z "$t" ] || echo "::add-mask::$t"
+          echo "RESULT write token: $code $(jq -r '.error // "ISSUED"' write.json)"
+          code=$(ask read.json '{"permissions":{"contents":"read","pull_requests":"write"}}')
+          token=$(jq -r '.token // empty' read.json)
+          if [ -z "$token" ]; then echo "RESULT token: $code $(jq -r '.error' read.json)"; exit 1; fi
+          echo "::add-mask::$token"
+          echo "RESULT token: $code $(jq -c .permissions read.json)"
+          gh_() { curl -sSf -H "Authorization: Bearer $token" -H 'Accept: application/vnd.github+json' "$@"; }
+          echo "RESULT repositories in reach: $(gh_ https://api.github.com/installation/repositories | jq -r --arg r "$GITHUB_REPOSITORY" '"\(.total_count), only this one: \([.repositories[].full_name] == [$r])"')"
+          pr=$(gh_ -X POST "$API/pulls" -d '{"title":"test: check the GitHub App key","head":"test/app-key-check","base":"main","body":"Temporary. Closed by the same run."}')
+          n=$(jq -r .number <<<"$pr")
+          echo "RESULT opened #$n by $(jq -r .user.login <<<"$pr")"
+          sleep 8
+          echo "RESULT now $(gh_ -X PATCH "$API/pulls/$n" -d '{"state":"closed"}' | jq -r .state)"
+          curl -sS -o /dev/null -w 'RESULT token revoked: %{http_code}\n' -X DELETE -H "Authorization: Bearer $token" https://api.github.com/installation/token
